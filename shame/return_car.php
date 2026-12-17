@@ -7,10 +7,7 @@ date_default_timezone_set('Asia/Kuala_Lumpur');
 
 include 'Config.php';
 
-if (!isset($_SESSION['user_id'])) {
-    header("Location: index.php");
-    exit();
-}
+require_once __DIR__ . '/customer_auth.php';
 
 if (!isset($_GET['booking_id']) || trim($_GET['booking_id']) === '') {
     header("Location: mybookings.php");

@@ -17,14 +17,24 @@ $firstName = htmlspecialchars(explode(' ', $adminName)[0]);
 
 // Handle Role or Verification Status Updates
 if (isset($_POST['update_user'])) {
-    $user_id = $_POST['user_id'];
-    $role = $_POST['role'];
-    $verify_status = $_POST['verify_status'];
+    $user_id = trim($_POST['user_id'] ?? '');
+    $role = strtolower(trim($_POST['role'] ?? ''));
+    $verify_status = strtoupper(trim($_POST['verify_status'] ?? ''));
 
-    $stmt = $conn->prepare("UPDATE user SET role = ?, verify_status = ? WHERE user_id = ?");
-    $stmt->bind_param("sss", $role, $verify_status, $user_id);
-    $stmt->execute();
-    $stmt->close();
+    // Only the two supported account roles and known licence-verification states are accepted.
+    $valid_roles = ['admin', 'customer'];
+    $valid_verify_statuses = ['PENDING', 'VERIFIED', 'REJECTED'];
+
+    // Prevent an administrator from accidentally removing their own admin access here.
+    if ($user_id !== '' && in_array($role, $valid_roles, true)
+        && in_array($verify_status, $valid_verify_statuses, true)
+        && !($user_id === (string)$_SESSION['user_id'] && $role !== 'admin')) {
+        $stmt = $conn->prepare("UPDATE user SET role = ?, verify_status = ? WHERE user_id = ?");
+        $stmt->bind_param("sss", $role, $verify_status, $user_id);
+        $stmt->execute();
+        $stmt->close();
+    }
+
     header("Location: admin_users.php");
     exit();
 }

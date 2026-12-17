@@ -3,10 +3,7 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start(); 
 } 
 include 'Config.php'; 
-if (!isset($_SESSION['user_id'])) { 
-    header("Location: index.php"); 
-    exit();
-} 
+require_once __DIR__ . '/customer_auth.php'; 
 ?>
 <!DOCTYPE html>
 <html lang="en">

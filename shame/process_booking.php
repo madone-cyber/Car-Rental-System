@@ -6,10 +6,7 @@ date_default_timezone_set('Asia/Kuala_Lumpur');
 include 'Config.php';
 
 // 1. Authorization Guard
-if (!isset($_SESSION['user_id'])) {
-    header("Location: index.php");
-    exit();
-}
+require_once __DIR__ . '/customer_auth.php';
 
 $user_id = $_SESSION['user_id'];
 

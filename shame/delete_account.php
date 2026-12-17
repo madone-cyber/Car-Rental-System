@@ -10,12 +10,9 @@ include 'Config.php';
 
 
 
-if (!isset($_SESSION['user_id'])) {
-
+if (empty($_SESSION['user_id']) || !in_array(($_SESSION['role'] ?? ''), ['admin', 'customer'], true)) {
     header("Location: index.php");
-
     exit();
-
 }
 
 

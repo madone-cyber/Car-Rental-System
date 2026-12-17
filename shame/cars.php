@@ -4,10 +4,7 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 include 'Config.php';
 
-if (!isset($_SESSION['user_id'])) {
-    header("Location: index.php");
-    exit();
-}
+require_once __DIR__ . '/customer_auth.php';
 
 $search_brand = isset($_GET['search_brand']) ? trim($_GET['search_brand']) : '';
 if ($search_brand !== '') {

@@ -2,10 +2,7 @@
 session_start();
 include 'Config.php';
 
-if (!isset($_SESSION['user_id'])) {
-    header("Location: index.php");
-    exit();
-}
+require_once __DIR__ . '/customer_auth.php';
 
 if (!isset($_POST['car_id']) || trim($_POST['car_id']) === '') {
     header("Location: cars.php");

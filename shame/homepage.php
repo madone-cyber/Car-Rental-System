@@ -4,10 +4,7 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 include 'Config.php';
 
-if (!isset($_SESSION['user_id'])) {
-    header("Location: index.php");
-    exit();
-}
+require_once __DIR__ . '/customer_auth.php';
 
 // Check if we should display the welcome popup (only once per login session)
 $show_welcome = false;

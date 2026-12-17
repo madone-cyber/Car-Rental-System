@@ -8,7 +8,7 @@ if (!isset($_SESSION['user_id'])) {
     exit();
 }
 
-if ($_SESSION['role'] !== 'admin') {
+if (($_SESSION['role'] ?? '') !== 'admin') {
     header("Location: homepage.php");
     exit();
 }
