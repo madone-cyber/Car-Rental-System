@@ -15,15 +15,52 @@ $admin_q->close();
 $adminName = $admin_data['user_name'] ?? $_SESSION['admin_name'] ?? 'Admin';
 $firstName = htmlspecialchars(explode(' ', $adminName)[0]);
 
-// Handle payment confirmation updates
-if (isset($_GET['verify_id'])) {
-    $p_id = $_GET['verify_id'];
-    $stmt = $conn->prepare("UPDATE payment SET payment_status = 'Paid' WHERE payment_id = ?");
-    $stmt->bind_param("i", $p_id);
-    $stmt->execute();
-    $stmt->close();
-    header("Location: admin_payments.php");
-    exit();
+// Admin payment verification is a state-changing POST protected by CSRF.
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['csrf_token'];
+$action_message = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['verify_payment'])) {
+    $posted_token = (string)($_POST['csrf_token'] ?? '');
+    $payment_id = filter_input(INPUT_POST, 'payment_id', FILTER_VALIDATE_INT);
+
+    if (!hash_equals($csrf_token, $posted_token)) {
+        $action_message = 'Security check failed. Please refresh and try again.';
+    } elseif (!$payment_id || $payment_id < 1) {
+        $action_message = 'Invalid payment reference.';
+    } else {
+        try {
+            $conn->begin_transaction();
+            $lock = $conn->prepare("SELECT payment_status FROM payment WHERE payment_id = ? FOR UPDATE");
+            $lock->bind_param('i', $payment_id);
+            $lock->execute();
+            $payment_row = $lock->get_result()->fetch_assoc();
+            $lock->close();
+
+            if (!$payment_row) {
+                throw new RuntimeException('Payment record not found.');
+            }
+            if (strcasecmp((string)$payment_row['payment_status'], 'Paid') === 0) {
+                throw new RuntimeException('This payment has already been verified.');
+            }
+            if (strcasecmp((string)$payment_row['payment_status'], 'Refunded') === 0 || strcasecmp((string)$payment_row['payment_status'], 'Partially Refunded') === 0) {
+                throw new RuntimeException('A refunded payment cannot be verified as paid.');
+            }
+
+            $update = $conn->prepare("UPDATE payment SET payment_status = 'Paid', payment_date = COALESCE(payment_date, NOW()) WHERE payment_id = ?");
+            $update->bind_param('i', $payment_id);
+            $update->execute();
+            $update->close();
+            $conn->commit();
+            header('Location: admin_payments.php?status=verified');
+            exit();
+        } catch (Throwable $e) {
+            $conn->rollback();
+            $action_message = $e instanceof RuntimeException ? $e->getMessage() : 'Unable to verify this payment. Please try again.';
+        }
+    }
 }
 
 // Compute Cumulative Confirmed Revenue aggregate from payment_amount
@@ -72,6 +109,14 @@ $payments = $conn->query($query);
             </div>
         </div>
 
+        <?php if ($action_message !== ''): ?>
+            <div style="background:#fef2f2;color:#991b1b;padding:12px 16px;border-radius:8px;margin-top:16px;">
+                <?php echo htmlspecialchars($action_message, ENT_QUOTES, 'UTF-8'); ?>
+            </div>
+        <?php elseif (($_GET['status'] ?? '') === 'verified'): ?>
+            <div style="background:#dcfce7;color:#166534;padding:12px 16px;border-radius:8px;margin-top:16px;">Payment verified successfully.</div>
+        <?php endif; ?>
+
         <div class="content-body" style="margin-top: 20px;">
             <div class="table-container">
                 <table class="data-table">
@@ -102,9 +147,13 @@ $payments = $conn->query($query);
                                 </td>
                                 <td>
                                     <?php if($p['payment_status'] !== 'Paid'): ?>
-                                        <a href="admin_payments.php?verify_id=<?php echo $p['payment_id']; ?>" class="btn-action btn-approve" onclick="return confirm('Mark payment as Verified / Paid?');');">
-                                            <i class="fas fa-check-double"></i> Verify Paid
-                                        </a>
+                                        <form method="POST" style="margin:0;" onsubmit="return confirm('Mark payment as Verified / Paid?');">
+                                            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+                                            <input type="hidden" name="payment_id" value="<?php echo (int)$p['payment_id']; ?>">
+                                            <button type="submit" name="verify_payment" class="btn-action btn-approve">
+                                                <i class="fas fa-check-double"></i> Verify Paid
+                                            </button>
+                                        </form>
                                     <?php else: ?>
                                         <span style="color:#10b981; font-weight:600; font-size:12px;"><i class="fas fa-check-circle"></i> Confirmed </span>
                                     <?php endif; ?>

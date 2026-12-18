@@ -15,15 +15,49 @@ $admin_q->close();
 $adminName = $admin_data['user_name'] ?? $_SESSION['admin_name'] ?? 'Admin';
 $firstName = htmlspecialchars(explode(' ', $adminName)[0]);
 
-// Toggle penalty payment clearance
-if (isset($_GET['clear_id'])) {
-    $p_id = $_GET['clear_id'];
-    $stmt = $conn->prepare("UPDATE penalty SET payment_status = 'Paid' WHERE penalty_id = ?");
-    $stmt->bind_param("i", $p_id);
-    $stmt->execute();
-    $stmt->close();
-    header("Location: admin_penalties.php");
-    exit();
+// Manual penalty settlement is POST-only, CSRF-protected and idempotent.
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['csrf_token'];
+$action_message = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear_penalty'])) {
+    $posted_token = (string)($_POST['csrf_token'] ?? '');
+    $penalty_id = filter_input(INPUT_POST, 'penalty_id', FILTER_VALIDATE_INT);
+
+    if (!hash_equals($csrf_token, $posted_token)) {
+        $action_message = 'Security check failed. Please refresh and try again.';
+    } elseif (!$penalty_id || $penalty_id < 1) {
+        $action_message = 'Invalid penalty reference.';
+    } else {
+        try {
+            $conn->begin_transaction();
+            $lock = $conn->prepare("SELECT payment_status FROM penalty WHERE penalty_id = ? FOR UPDATE");
+            $lock->bind_param('i', $penalty_id);
+            $lock->execute();
+            $penalty_row = $lock->get_result()->fetch_assoc();
+            $lock->close();
+
+            if (!$penalty_row) {
+                throw new RuntimeException('Penalty record not found.');
+            }
+            if ($penalty_row['payment_status'] === 'Paid') {
+                throw new RuntimeException('This penalty has already been settled.');
+            }
+
+            $update = $conn->prepare("UPDATE penalty SET payment_status = 'Paid' WHERE penalty_id = ? AND payment_status = 'Unpaid'");
+            $update->bind_param('i', $penalty_id);
+            $update->execute();
+            $update->close();
+            $conn->commit();
+            header('Location: admin_penalties.php?status=settled');
+            exit();
+        } catch (Throwable $e) {
+            $conn->rollback();
+            $action_message = $e instanceof RuntimeException ? $e->getMessage() : 'Unable to update this penalty. Please try again.';
+        }
+    }
 }
 
 // Compute total collected penalties
@@ -72,6 +106,14 @@ $penalties = $conn->query($query);
         </div>
     </div>
 
+        <?php if ($action_message !== ''): ?>
+            <div style="background:#fef2f2;color:#991b1b;padding:12px 16px;border-radius:8px;margin-top:16px;">
+                <?php echo htmlspecialchars($action_message, ENT_QUOTES, 'UTF-8'); ?>
+            </div>
+        <?php elseif (($_GET['status'] ?? '') === 'settled'): ?>
+            <div style="background:#dcfce7;color:#166534;padding:12px 16px;border-radius:8px;margin-top:16px;">Penalty settlement recorded.</div>
+        <?php endif; ?>
+
         <div class="content-body" style="margin-top: 20px;">
             <div class="table-container">
                 <table class="data-table">
@@ -102,9 +144,13 @@ $penalties = $conn->query($query);
                                 </td>
                                 <td>
                                     <?php if($p['payment_status'] !== 'Paid'): ?>
-                                        <a href="admin_penalties.php?clear_id=<?php echo $p['penalty_id']; ?>" class="btn-action btn-approve" onclick="return confirm('Confirm settlement of fine collection?');">
-                                            <i class="fas fa-hand-holding-usd"></i> Settlement Done
-                                        </a>
+                                        <form method="POST" style="margin:0;" onsubmit="return confirm('Confirm settlement of fine collection? Only use this after payment has actually been received.');">
+                                            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+                                            <input type="hidden" name="penalty_id" value="<?php echo (int)$p['penalty_id']; ?>">
+                                            <button type="submit" name="clear_penalty" class="btn-action btn-approve">
+                                                <i class="fas fa-hand-holding-usd"></i> Settlement Done
+                                            </button>
+                                        </form>
                                     <?php else: ?>
                                         <span style="color:#10b981; font-weight:600; font-size:12px;"><i class="fas fa-check-circle"></i> Settled / Cleared</span>
                                     <?php endif; ?>

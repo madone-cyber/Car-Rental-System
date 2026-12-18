@@ -15,18 +15,49 @@ $admin_q->close();
 $adminName = $admin_data['user_name'] ?? $_SESSION['admin_name'] ?? 'Admin';
 $firstName = htmlspecialchars(explode(' ', $adminName)[0]);
 
-/* Admin can deny refund directly.
-   Completed status is handled only by admin_process_refund.php simulation. */
-if (isset($_POST['deny_refund'])) {
-    $r_id = $_POST['refund_id'];
+/* Refund denial is a one-way, POST-only admin action. */
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['csrf_token'];
+$action_message = '';
 
-    $stmt = $conn->prepare("UPDATE refund SET refund_status = 'Denied' WHERE refund_id = ?");
-    $stmt->bind_param("i", $r_id);
-    $stmt->execute();
-    $stmt->close();
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['deny_refund'])) {
+    $posted_token = (string)($_POST['csrf_token'] ?? '');
+    $refund_id_post = filter_input(INPUT_POST, 'refund_id', FILTER_VALIDATE_INT);
 
-    header("Location: admin_refunds.php");
-    exit();
+    if (!hash_equals($csrf_token, $posted_token)) {
+        $action_message = 'Security check failed. Please refresh and try again.';
+    } elseif (!$refund_id_post || $refund_id_post < 1) {
+        $action_message = 'Invalid refund reference.';
+    } else {
+        try {
+            $conn->begin_transaction();
+            $lock = $conn->prepare("SELECT refund_status FROM refund WHERE refund_id = ? FOR UPDATE");
+            $lock->bind_param('i', $refund_id_post);
+            $lock->execute();
+            $refund_row = $lock->get_result()->fetch_assoc();
+            $lock->close();
+
+            if (!$refund_row) {
+                throw new RuntimeException('Refund record not found.');
+            }
+            if ($refund_row['refund_status'] !== 'Pending') {
+                throw new RuntimeException('Only pending refunds can be denied.');
+            }
+
+            $update = $conn->prepare("UPDATE refund SET refund_status = 'Denied' WHERE refund_id = ? AND refund_status = 'Pending'");
+            $update->bind_param('i', $refund_id_post);
+            $update->execute();
+            $update->close();
+            $conn->commit();
+            header('Location: admin_refunds.php?status=refund_denied');
+            exit();
+        } catch (Throwable $e) {
+            $conn->rollback();
+            $action_message = $e instanceof RuntimeException ? $e->getMessage() : 'Unable to update this refund. Please try again.';
+        }
+    }
 }
 
 $query = "SELECT r.refund_id, r.remaining_hours, r.refund_amount, r.refund_reason, 
@@ -67,7 +98,13 @@ $refunds = $conn->query($query);
             </div>
         </div>
 
-        <?php if (isset($_GET['status']) && $_GET['status'] === 'refund_completed'): ?>
+        <?php if ($action_message !== ''): ?>
+            <div style="background:#fef2f2;color:#991b1b;padding:14px 18px;border-radius:8px;margin-bottom:18px;">
+                <?php echo htmlspecialchars($action_message, ENT_QUOTES, 'UTF-8'); ?>
+            </div>
+        <?php elseif (isset($_GET['status']) && $_GET['status'] === 'refund_denied'): ?>
+            <div style="background:#dcfce7;color:#166534;padding:14px 18px;border-radius:8px;margin-bottom:18px;border:1px solid #bbf7d0;">Refund denied successfully.</div>
+        <?php elseif (isset($_GET['status']) && $_GET['status'] === 'refund_completed'): ?>
             <div style="background:#dcfce7; color:#166534; padding:14px 18px; border-radius:8px; margin-bottom:18px; border:1px solid #bbf7d0;">
                 <i class="fas fa-check-circle"></i> Refund transfer completed successfully.
             </div>
@@ -127,13 +164,13 @@ $refunds = $conn->query($query);
         <i class="fas fa-check"></i>
     </a>
 
-    <form method="POST" style="margin:0;">
-        <input type="hidden" name="refund_id" value="<?php echo $r['refund_id']; ?>">
+    <form method="POST" style="margin:0;" onsubmit="return confirm('Deny this refund?');">
+        <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
+        <input type="hidden" name="refund_id" value="<?php echo (int)$r['refund_id']; ?>">
         <button type="submit"
                 name="deny_refund"
                 class="btn-action btn-cancel"
                 title="Deny Refund"
-                onclick="return confirm('Deny this refund?');"
                 style="width:36px; height:36px; display:flex; align-items:center; justify-content:center; padding:0;">
             <i class="fas fa-times"></i>
         </button>
