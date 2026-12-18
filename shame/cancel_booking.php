@@ -7,12 +7,17 @@ include 'Config.php';
 
 require_once __DIR__ . '/customer_auth.php';
 
-if (!isset($_GET['booking_id']) || trim($_GET['booking_id']) === '') {
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], (string)($_POST['csrf_token'] ?? ''))) {
+    header('Location: mybookings.php?error=session_expired');
+    exit();
+}
+
+if (!isset($_POST['booking_id']) || trim((string)$_POST['booking_id']) === '') {
     header("Location: mybookings.php");
     exit();
 }
 
-$booking_id = trim($_GET['booking_id']);
+$booking_id = trim((string)$_POST['booking_id']);
 $user_id = $_SESSION['user_id'];
 $current_time = date('Y-m-d H:i:s');
 

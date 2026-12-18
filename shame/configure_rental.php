@@ -2,6 +2,9 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
 include 'Config.php';
 
 // Authorization Guard
@@ -115,7 +118,8 @@ $car = $car_res->fetch_assoc();
             </div>
 
             <form action="process_booking.php" method="POST" id="rentalForm">
-                <input type="hidden" name="car_id" value="<?php echo htmlspecialchars($car['car_id']); ?>">
+                <input type="hidden" name="car_id" value="<?php echo htmlspecialchars($car['car_id'], ENT_QUOTES, 'UTF-8'); ?>">
+                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
                 
                 <div class="form-row">
                     <div class="form-group">

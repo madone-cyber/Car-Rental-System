@@ -2,106 +2,129 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
-date_default_timezone_set('Asia/Kuala_Lumpur'); 
-
-include 'Config.php';
-
+date_default_timezone_set('Asia/Kuala_Lumpur');
+require_once __DIR__ . '/Config.php';
 require_once __DIR__ . '/customer_auth.php';
 
-$user_id = $_SESSION['user_id'];
-$user_name = $_SESSION['user_name'];
+$user_id = (string)$_SESSION['user_id'];
+$user_name = $_SESSION['user_name'] ?? 'Customer';
+$error_msg = '';
 
-/* =========================================================
-   GET VALUES SAFELY
-========================================================= */
-if (!isset($_GET['booking_id']) || !isset($_GET['amount'])) {
-    header("Location: mybookings.php");
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['csrf_token'];
+
+$booking_id = filter_input(INPUT_GET, 'booking_id', FILTER_VALIDATE_INT);
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $booking_id = filter_input(INPUT_POST, 'booking_id', FILTER_VALIDATE_INT);
+}
+if (!$booking_id || $booking_id < 1) {
+    header('Location: mybookings.php?error=invalid_booking');
     exit();
 }
 
-$booking_id = intval($_GET['booking_id']);
-$amount = floatval($_GET['amount']);
-$error_msg = '';
+// Always derive the invoice from the database. Never trust an amount in the URL or form.
+$booking_query = "SELECT b.booking_id, b.status, b.start_time, b.end_time, c.car_name, c.price_per_hour
+                  FROM booking b
+                  JOIN car c ON c.car_id = b.car_id
+                  WHERE b.booking_id = ? AND b.user_id = ?";
+$booking_stmt = $conn->prepare($booking_query);
+$booking_stmt->bind_param('is', $booking_id, $user_id);
+$booking_stmt->execute();
+$booking = $booking_stmt->get_result()->fetch_assoc();
+$booking_stmt->close();
 
-// Optional: Fetch car details for the invoice UI card to match the premium design
-$car_name = "Vehicle Booking Reference"; 
-$car_query = "SELECT c.car_name FROM booking b JOIN car c ON b.car_id = c.car_id WHERE b.booking_id = ? AND b.user_id = ?";
-if ($car_stmt = $conn->prepare($car_query)) {
-    $car_stmt->bind_param("is", $booking_id, $user_id);
-    $car_stmt->execute();
-    $car_res = $car_stmt->get_result();
-    if ($car_row = $car_res->fetch_assoc()) {
-        $car_name = $car_row['car_name'];
-    }
-    $car_stmt->close();
+if (!$booking) {
+    $conn->close();
+    header('Location: mybookings.php?error=invalid_booking');
+    exit();
+}
+$car_name = $booking['car_name'];
+$duration_seconds = strtotime($booking['end_time']) - strtotime($booking['start_time']);
+$billable_hours = (int)ceil(max(0, $duration_seconds) / 3600);
+$amount = round($billable_hours * (float)$booking['price_per_hour'], 2);
+
+if (strtolower((string)$booking['status']) !== 'pending') {
+    $conn->close();
+    header('Location: mybookings.php?error=booking_not_payable');
+    exit();
 }
 
-/* =========================================================
-   HANDLE PAYMENT SUBMISSION
-========================================================= */
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $booking_id = intval($_POST['booking_id']);
-    $system_amount = floatval($_POST['amount']);
-    
-    $card_name = trim($_POST['card_name'] ?? '');
-    $card_number = preg_replace('/\s+/', '', trim($_POST['card_number'] ?? ''));
-    $expiry_date = trim($_POST['expiry_date'] ?? '');
-    $cvv = trim($_POST['cvv'] ?? '');
-
-    if (empty($card_name) || empty($card_number) || empty($expiry_date) || empty($cvv)) {
-        $error_msg = "Please complete all payment fields.";
+    $posted_token = (string)($_POST['csrf_token'] ?? '');
+    if (!hash_equals($csrf_token, $posted_token)) {
+        $error_msg = 'Your session token expired. Please refresh the page and try again.';
     } else {
-        $payment_status = 'Paid';
-        $current_date = date('Y-m-d H:i:s');
+        $card_name = trim($_POST['card_name'] ?? '');
+        $card_number = preg_replace('/\s+/', '', trim($_POST['card_number'] ?? ''));
+        $expiry_date = trim($_POST['expiry_date'] ?? '');
+        $cvv = trim($_POST['cvv'] ?? '');
 
-        $conn->begin_transaction();
-        try {
-            /* =====================================================
-               CHECK IF PAYMENT RECORD EXISTS
-            ===================================================== */
-            $check_query = "SELECT payment_id FROM payment WHERE booking_id = ?";
-            $stmt = $conn->prepare($check_query);
-            $stmt->bind_param("i", $booking_id);
-            $stmt->execute();
-            $result = $stmt->get_result();
+        if ($card_name === '' || $card_number === '' || $expiry_date === '' || $cvv === '') {
+            $error_msg = 'Please complete all payment fields.';
+        } else {
+            $conn->begin_transaction();
+            try {
+                // Lock the customer's booking to prevent two submissions paying it concurrently.
+                $lock_booking = $conn->prepare("SELECT b.status, b.start_time, b.end_time, c.price_per_hour
+                    FROM booking b JOIN car c ON c.car_id = b.car_id
+                    WHERE b.booking_id = ? AND b.user_id = ? FOR UPDATE");
+                $lock_booking->bind_param('is', $booking_id, $user_id);
+                $lock_booking->execute();
+                $locked = $lock_booking->get_result()->fetch_assoc();
+                $lock_booking->close();
 
-            if ($result->num_rows > 0) {
-                $update_pay_query = "UPDATE payment 
-                                     SET payment_amount = ?, payment_status = ?, payment_date = ? 
-                                     WHERE booking_id = ?";
-                $update_stmt = $conn->prepare($update_pay_query);
-                $update_stmt->bind_param("dssi", $system_amount, $payment_status, $current_date, $booking_id);
-                $update_stmt->execute();
-                $update_stmt->close();
-            } else {
-                $insert_query = "INSERT INTO payment 
-                                (booking_id, payment_amount, payment_status, payment_date) 
-                                VALUES (?, ?, ?, ?)";
-                $insert_stmt = $conn->prepare($insert_query);
-                $insert_stmt->bind_param("idss", $booking_id, $system_amount, $payment_status, $current_date);
-                $insert_stmt->execute();
-                $insert_stmt->close();
+                if (!$locked || $locked['status'] !== 'Pending') {
+                    throw new RuntimeException('This booking is no longer available for payment.');
+                }
+
+                $locked_hours = (int)ceil((strtotime($locked['end_time']) - strtotime($locked['start_time'])) / 3600);
+                $system_amount = round($locked_hours * (float)$locked['price_per_hour'], 2);
+                if ($system_amount <= 0) {
+                    throw new RuntimeException('The booking amount is invalid. Please contact support.');
+                }
+
+                $check = $conn->prepare('SELECT payment_id, payment_status FROM payment WHERE booking_id = ? FOR UPDATE');
+                $check->bind_param('i', $booking_id);
+                $check->execute();
+                $existing_payment = $check->get_result()->fetch_assoc();
+                $check->close();
+
+                if ($existing_payment && strtolower((string)$existing_payment['payment_status']) === 'paid') {
+                    throw new RuntimeException('This booking has already been paid.');
+                }
+
+                $payment_status = 'Paid';
+                $current_date = date('Y-m-d H:i:s');
+                if ($existing_payment) {
+                    $update_payment = $conn->prepare("UPDATE payment SET payment_amount = ?, payment_status = ?, payment_date = ? WHERE booking_id = ?");
+                    $update_payment->bind_param('dssi', $system_amount, $payment_status, $current_date, $booking_id);
+                    $update_payment->execute();
+                    $update_payment->close();
+                } else {
+                    $insert_payment = $conn->prepare("INSERT INTO payment (booking_id, payment_amount, payment_status, payment_date) VALUES (?, ?, ?, ?)");
+                    $insert_payment->bind_param('idss', $booking_id, $system_amount, $payment_status, $current_date);
+                    $insert_payment->execute();
+                    $insert_payment->close();
+                }
+
+                $activate = $conn->prepare("UPDATE booking SET status = 'Active' WHERE booking_id = ? AND user_id = ? AND status = 'Pending'");
+                $activate->bind_param('is', $booking_id, $user_id);
+                $activate->execute();
+                if ($activate->affected_rows !== 1) {
+                    $activate->close();
+                    throw new RuntimeException('Booking status changed before payment could be completed.');
+                }
+                $activate->close();
+                $conn->commit();
+                $conn->close();
+                header('Location: payment.php?status=success');
+                exit();
+            } catch (Throwable $e) {
+                $conn->rollback();
+                $error_msg = $e instanceof RuntimeException ? $e->getMessage() : 'Unable to process this payment. Please try again.';
             }
-            $stmt->close();
-
-            /* =====================================================
-               UPDATE BOOKING STATUS
-            ===================================================== */
-            $update_booking_query = "UPDATE booking SET status = 'Active' WHERE booking_id = ?";
-            $booking_stmt = $conn->prepare($update_booking_query);
-            $booking_stmt->bind_param("i", $booking_id);
-            $booking_stmt->execute();
-            $booking_stmt->close();
-
-            $conn->commit();
-            $conn->close();
-
-            header("Location: payment.php?status=success");
-            exit();
-
-        } catch (Exception $e) {
-            $conn->rollback();
-            $error_msg = "Critical error processing your transaction settlement: " . $e->getMessage();
         }
     }
 }
@@ -142,7 +165,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </a>
 
         <h2 style="margin-bottom: 8px;">Secure Payment Checkout</h2>
-        <p style="color: #6b7280; font-size: 0.9rem; margin-bottom: 24px;">Please review the total amount due and execute your card placement to activate your dashboard booking reservation.</p>
+        <p style="color: #6b7280; font-size: 0.9rem; margin-bottom: 24px;">Please review the total amount due before continuing. This is a demonstration payment form; no real payment gateway is connected.</p>
 
         <?php if (!empty($error_msg)): ?>
             <div style="background-color: #fef2f2; color: #991b1b; padding: 12px; border-radius: 6px; margin-bottom: 20px; border: 1px solid #fca5a5; font-size: 0.9rem;">
@@ -166,9 +189,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
         </div>
 
+        <div style="background:#fffbeb;color:#92400e;border:1px solid #fde68a;padding:12px 14px;border-radius:8px;margin-bottom:16px;font-size:.88rem;">Demo only: do not enter real card details. This form simulates payment and does not process a real bank transaction.</div>
+
         <form method="POST" action="" style="display: flex; flex-direction: column; gap: 16px;">
             <input type="hidden" name="booking_id" value="<?php echo $booking_id; ?>">
-            <input type="hidden" name="amount" value="<?php echo $amount; ?>">
+            <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($csrf_token, ENT_QUOTES, 'UTF-8'); ?>">
 
             <div style="display: flex; flex-direction: column; gap: 6px;">
                 <label style="font-weight: 500; font-size: 0.9rem; color: #374151;">Cardholder Name</label>

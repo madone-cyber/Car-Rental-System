@@ -2,6 +2,9 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
 // Set the correct timezone for Malaysia so time() matches your local database inputs
 date_default_timezone_set('Asia/Kuala_Lumpur'); 
 
@@ -169,7 +172,7 @@ $bookings_result = $stmt->get_result();
 
                     <?php if ($displayStatus === 'Pending'): ?>
                         <?php if (empty($row['payment_status']) || strcasecmp($row['payment_status'], 'Paid') !== 0): ?>
-                            <a href="process_payment.php?booking_id=<?php echo urlencode($row['booking_id']); ?>&amount=<?php echo urlencode($row['display_price']); ?>" class="cancel-action-btn" style="color: #16a34a; border-color: #bbf7d0; background-color: #f0fdf4;">
+                            <a href="process_payment.php?booking_id=<?php echo urlencode($row['booking_id']); ?>" class="cancel-action-btn" style="color: #16a34a; border-color: #bbf7d0; background-color: #f0fdf4;">
                                 <i class="fas fa-wallet"></i> Pay Now
                             </a>
                         <?php endif; ?>
@@ -177,7 +180,7 @@ $bookings_result = $stmt->get_result();
                         <?php if ($canCancel): ?>
                           <a href="#"
                              class="cancel-action-btn cancel-booking-btn"
-                              data-url="cancel_booking.php?booking_id=<?php echo urlencode($row['booking_id']); ?>"
+                              data-booking-id="<?php echo htmlspecialchars($row['booking_id'], ENT_QUOTES, 'UTF-8'); ?>"
                                  style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">
                             <i class="fas fa-times-circle"></i>
                              Cancel Booking
@@ -185,13 +188,15 @@ $bookings_result = $stmt->get_result();
                     <?php endif; ?>
                     <?php elseif ($displayStatus === 'Active'): ?>
                         <?php if ($now >= $startTime): ?>
-                            <a href="return_car.php?booking_id=<?php echo urlencode($row['booking_id']); ?>" class="cancel-action-btn" style="color: #2563eb; border-color: #bfdbfe; background-color: #eff6ff;" onclick="return confirm('Are you sure you want to return this vehicle?');">
-                                <i class="fas fa-key"></i> Return Car
-                            </a>
+                            <form action="return_car.php" method="POST" style="display:inline;" onsubmit="return confirm('Are you sure you want to return this vehicle?');">
+                                <input type="hidden" name="booking_id" value="<?php echo htmlspecialchars($row['booking_id'], ENT_QUOTES, 'UTF-8'); ?>">
+                                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
+                                <button type="submit" class="cancel-action-btn" style="color:#2563eb;border-color:#bfdbfe;background-color:#eff6ff;"><i class="fas fa-key"></i> Return Car</button>
+                            </form>
                         <?php elseif ($canCancel): ?>
                             <a href="#"
                             class="cancel-action-btn cancel-booking-btn"
-                            data-url="cancel_booking.php?booking_id=<?php echo urlencode($row['booking_id']); ?>"
+                            data-booking-id="<?php echo htmlspecialchars($row['booking_id'], ENT_QUOTES, 'UTF-8'); ?>"
                             style="color:#dc2626;border-color:#fca5a5;background:#fef2f2;">
                                 <i class="fas fa-ban"></i>
                                 Cancel Reservation
@@ -264,13 +269,11 @@ $bookings_result = $stmt->get_result();
                 Keep Booking
             </button>
 
-            <a
-                href="#"
-                id="confirmCancelBooking"
-                class="delete-modal-btn btn-confirm-delete"
-                style="flex:1;text-align:center;text-decoration:none;background:#dc2626;">
-                Yes, Cancel
-            </a>
+            <form action="cancel_booking.php" method="POST" style="flex:1;margin:0;">
+                <input type="hidden" name="booking_id" id="cancelBookingId" value="">
+                <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8'); ?>">
+                <button type="submit" class="delete-modal-btn btn-confirm-delete" style="width:100%;background:#dc2626;">Yes, Cancel</button>
+            </form>
         </div>
 
     </div>
@@ -308,7 +311,7 @@ $bookings_result = $stmt->get_result();
         }
         const cancelModal = document.getElementById("cancelBookingModal");
 const closeCancelModal = document.getElementById("closeCancelBookingModal");
-const confirmCancel = document.getElementById("confirmCancelBooking");
+const cancelBookingId = document.getElementById("cancelBookingId");
 
 document.querySelectorAll(".cancel-booking-btn").forEach(btn => {
 
@@ -316,7 +319,7 @@ document.querySelectorAll(".cancel-booking-btn").forEach(btn => {
 
         e.preventDefault();
 
-        confirmCancel.href = this.dataset.url;
+        cancelBookingId.value = this.dataset.bookingId;
 
         cancelModal.style.display = "flex";
     });
